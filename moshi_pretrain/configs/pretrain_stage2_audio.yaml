@@ -34,12 +34,19 @@ data:
 
 training:
   stage: 2
+  # Paper: 500k steps initialised from Helium Stage 1 checkpoint
   total_steps: 500_000
   warmup_steps: 1_000
-  batch_size: 16             # per-GPU (audio is bigger than text)
+  batch_size: 16             # per-GPU (audio sequences need more memory)
   gradient_accumulation_steps: 2
-  learning_rate: 1.0e-4      # Lower LR for fine-tuning
-  min_learning_rate: 1.0e-5
+  # Paper §B: separate LRs for temporal (pretrained) vs depth (from scratch)
+  # Temporal Transformer: much lower LR because weights come from Helium
+  temporal_learning_rate: 3.0e-5
+  # Depth Transformer: higher LR because trained from scratch in Stage 2
+  depth_learning_rate: 2.0e-4
+  # Kept for compatibility with single-optimizer trainers
+  learning_rate: 3.0e-5
+  min_learning_rate: 3.0e-6
   weight_decay: 0.1
   beta1: 0.9
   beta2: 0.95

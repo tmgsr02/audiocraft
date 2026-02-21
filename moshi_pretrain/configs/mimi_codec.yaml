@@ -1,70 +1,80 @@
 # Mimi Audio Codec Configuration
 # ================================
-# Reproduces the Mimi codec from arXiv:2410.00037 §3.1
+# Exact hyperparameters from arXiv:2410.00037 §3.1 and Appendix A.
 #
-# Key specs:
-#   Input : 24 kHz mono audio
-#   Output: 12.5 Hz frame rate, 8 RVQ codebooks × cardinality 2048
-#   Bandwidth: ~1.1 kbps at 8 codebooks
+# Architecture:
+#   Input  : 24 kHz mono audio
+#   Encoder: 4 strided conv blocks (4, 5, 6, 8) + stride-2 final conv
+#            = total stride 1920 → 12.5 Hz (80 ms frames)
+#   Codec  : 8 RVQ codebooks × 2048 codes = 1.1 kbps
+#   Quantisation: "split RVQ" – codebook 0 is a semantic VQ (WavLM-distilled),
+#                 codebooks 1-7 are acoustic RVQ levels.
+#                 Training uses up to 32 codebooks with RVQ dropout.
 
 model:
   sample_rate: 24000
   channels: 1
 
-  # SEANet encoder
+  # SEANet encoder (paper §3.1: striding factors 4, 5, 6, 8)
   encoder_dim: 512
-  encoder_ratios: [8, 5, 4, 2]          # total stride = 320 → 75 Hz
-  decoder_ratios: [2, 4, 5, 8]
+  encoder_ratios: [4, 5, 6, 8]
+  decoder_ratios: [8, 6, 5, 4]
   residual_kernel_size: 3
   last_kernel_size: 7
   n_residual_layers: 1
 
-  # Transformer (inside encoder and decoder)
+  # Transformer inside encoder/decoder (paper: 8 layers, 8 heads)
+  # Finite causal context window of 250 tokens ≈ 20 seconds
   encoder_transformer_dim: 512
   encoder_transformer_layers: 8
   encoder_transformer_heads: 8
+  encoder_transformer_context: 250
   decoder_transformer_dim: 512
   decoder_transformer_layers: 8
   decoder_transformer_heads: 8
 
-  # Temporal downsampling: 75 Hz → 12.5 Hz (stride 6)
-  temporal_stride: 6
+  # Final stride-2 conv: 25 Hz → 12.5 Hz
+  temporal_stride: 2
 
-  # RVQ quantizer
+  # RVQ (paper: 8 active codebooks, 32 trained with dropout)
   n_codebooks: 8
+  n_codebooks_total: 32
   codebook_size: 2048
   codebook_dim: 256
-
-  # WavLM distillation target dim
   wavlm_dim: 1024
 
   dropout: 0.0
 
 training:
-  total_steps: 1_000_000
-  warmup_steps: 5_000
-  batch_size: 16
-  segment_duration: 1.0              # seconds per training clip
-  learning_rate: 3.0e-4
-  disc_learning_rate: 3.0e-4
-  weight_decay: 0.0
+  # Paper: ~4 million steps, batch=128 clips of 12 seconds
+  total_steps: 4_000_000
+  batch_size: 128
+  segment_duration: 12.0              # 12-second windows (paper)
+
+  # Paper optimizer: AdamW, lr=8e-4, β1=0.5, β2=0.9, wd=5e-2 (Transformer params only)
+  learning_rate: 8.0e-4
+  disc_learning_rate: 8.0e-4
+  beta1: 0.5                          # Paper: 0.5 (not 0.9)
+  beta2: 0.9                          # Paper: 0.9 (not 0.95)
+  weight_decay: 5.0e-2                # Applied to Transformer params only
+  ema_decay: 0.99                     # EMA for model averaging
   grad_clip: 10.0
   use_amp: true
   amp_dtype: "bfloat16"
 
 loss:
+  # Paper §3.1: GAN + feature matching + WavLM distillation only.
+  # NO multi-scale mel loss (set lambda_recon_mel=0).
   lambda_recon_time: 1.0
-  lambda_recon_mel: 1.0
+  lambda_recon_mel: 0.0              # Paper: NOT used for Mimi
   lambda_adv_gen: 1.0
   lambda_feat_match: 10.0
   lambda_commit: 1.0
-  lambda_wavlm: 1.0
+  lambda_wavlm: 1.0                  # Cosine similarity (not MSE)
   wavlm_model_name: "microsoft/wavlm-large"
-  wavlm_layer: 6
-  mel_scales: [64, 128, 256, 512, 1024, 2048]
-  mel_n_mels: 80
+  wavlm_layer: 6                     # WavLM-Large layer 6
 
 logging:
-  log_every: 50
-  save_every: 10_000
+  log_every: 100
+  save_every: 50_000
   keep_last_n: 3

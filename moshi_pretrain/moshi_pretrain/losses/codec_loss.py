@@ -314,12 +314,21 @@ class MimiCodecLoss(nn.Module):
         l_commit = commit_loss * self.cfg.lambda_commit
         components["commit"] = l_commit.item()
 
-        # WavLM distillation loss
+        # WavLM distillation loss (paper §3.1: cosine similarity, NOT MSE)
+        # Loss = 1 - cosine_similarity(semantic_z, wavlm_targets)
         l_wavlm = torch.tensor(0.0, device=real.device)
         if semantic_z is not None and wavlm_targets is not None:
-            l_wavlm = F.mse_loss(semantic_z, wavlm_targets) * self.cfg.lambda_wavlm
+            # Align temporal dimensions
+            T = min(semantic_z.shape[1], wavlm_targets.shape[1])
+            cos_sim = F.cosine_similarity(
+                semantic_z[:, :T], wavlm_targets[:, :T], dim=-1
+            )  # (B, T)
+            l_wavlm = (1.0 - cos_sim).mean() * self.cfg.lambda_wavlm
             components["wavlm_distill"] = l_wavlm.item()
 
+        # Note: Mimi does NOT use multi-scale mel loss (paper §3.1 uses only
+        # adversarial + feature matching + WavLM distillation).
+        # l_mel is retained for optional use but zeroed by setting lambda_recon_mel=0.
         total = l_recon + l_mel + l_adv + l_feat + l_commit + l_wavlm
         components["total"] = total.item()
         return total, components

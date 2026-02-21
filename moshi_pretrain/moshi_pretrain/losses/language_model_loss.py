@@ -1,26 +1,39 @@
 """
 Language Model Loss for Moshi Pre-training
 ==========================================
-Wraps the per-token cross-entropy losses for:
-    - Text inner-monologue tokens
-    - Audio codebook tokens (all n_q codebooks, both streams)
+Implements the joint cross-entropy loss described in arXiv:2410.00037 §3.2.
 
-Also computes per-token perplexity and per-codebook audio accuracy for
-monitoring training progress.
+Loss formulation (from the paper)
+----------------------------------
+At each frame s the total loss is:
 
-Loss weighting
---------------
-During Stage 1 (text-only), only the text loss is active.
-During Stage 2 (single stream), text + single-stream audio losses are active.
-During Stage 3 (dual stream), all losses are active.
+    L_s = CE(text_s)
+          + [1 / Σ α_k] × Σ_{k=1}^{K} α_k × CE(audio_{s,k})
 
-The paper uses equal weighting across all token types, but optionally
-text tokens can be down-weighted during audio-heavy training phases.
+where:
+    k=1 → semantic VQ token (first codebook):  α_1 = 100
+    k=2…K → acoustic RVQ tokens:               α_k = 1
+
+This upweighting of the semantic codebook by 100× ensures it receives
+comparable gradient signal to the entire acoustic stream combined, which is
+critical for preserving speech intelligibility.
+
+The normalization by Σ α_k = 100 + (K-1) ensures the combined audio loss
+is on the same scale as the text loss.
+
+Additionally, **padding tokens** in audio batches have their cross-entropy
+weight reduced by 50% to prevent gradient domination by silent frames.
+
+Stage mapping
+-------------
+Stage 1 (text only):   audio_loss_weight = 0.0
+Stage 2 (single):      n_audio_streams = 1
+Stage 3 (dual):        n_audio_streams = 2
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 import torch
@@ -36,13 +49,18 @@ import torch.nn.functional as F
 class LMLossConfig:
     text_loss_weight: float = 1.0
     audio_loss_weight: float = 1.0
-    # Per-codebook weights (length = n_codebooks, or empty = uniform)
-    codebook_weights: List[float] = None
 
     n_codebooks: int = 8
     n_audio_streams: int = 2
 
-    pad_id: int = 0   # token id to ignore in loss computation
+    # Per-codebook alpha weights (paper: α_1=100 for semantic, α_k=1 for acoustic)
+    # Leave as None to use paper defaults.
+    codebook_alphas: Optional[List[float]] = None
+
+    pad_id: int = 0   # token id to ignore
+
+    # Padding token weight reduction (paper: 50% for silent audio frames)
+    padding_weight: float = 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -51,10 +69,12 @@ class LMLossConfig:
 
 class MoshiLMLoss(nn.Module):
     """
-    Computes the joint cross-entropy loss for the Moshi LM.
+    Joint cross-entropy loss for Moshi LM training.
 
-    Inputs are *logits* from the Temporal and Depth Transformers; targets are
-    the ground-truth next-token indices.
+    Implements the exact formulation from arXiv:2410.00037 §3.2 with:
+    - Semantic codebook upweighted by alpha=100
+    - Normalised so total audio loss ≈ text loss in magnitude
+    - Optional padding token down-weighting (50%)
     """
 
     def __init__(self, cfg: Optional[LMLossConfig] = None) -> None:
@@ -63,11 +83,15 @@ class MoshiLMLoss(nn.Module):
             cfg = LMLossConfig()
         self.cfg = cfg
 
-        if cfg.codebook_weights is None:
-            self.cb_weights = [1.0] * cfg.n_codebooks
+        # Build alpha weights per codebook
+        if cfg.codebook_alphas is not None:
+            assert len(cfg.codebook_alphas) == cfg.n_codebooks
+            self.alphas = cfg.codebook_alphas
         else:
-            assert len(cfg.codebook_weights) == cfg.n_codebooks
-            self.cb_weights = cfg.codebook_weights
+            # Paper default: first codebook (semantic VQ) gets α=100, rest α=1
+            self.alphas = [100.0] + [1.0] * (cfg.n_codebooks - 1)
+
+        self.alpha_sum = sum(self.alphas)
 
     # ------------------------------------------------------------------
     # Main entry
@@ -83,11 +107,11 @@ class MoshiLMLoss(nn.Module):
     ) -> Tuple[torch.Tensor, Dict[str, float]]:
         """
         Args:
-            text_logits:      (B, T, text_vocab)
-            text_targets:     (B, T)  next-token targets
-            audio_logits:     list of (B, T, n_q, audio_vocab), one per stream
-            audio_targets:    list of (B, T, n_q), one per stream
-            text_padding_mask:(B, T) bool, True = padding position to ignore
+            text_logits:       (B, T, text_vocab)
+            text_targets:      (B, T)  next-token targets
+            audio_logits:      list of (B, T, n_q, audio_vocab), one per stream
+            audio_targets:     list of (B, T, n_q), one per stream
+            text_padding_mask: (B, T) bool, True = padding position to ignore
         Returns:
             total_loss: scalar Tensor
             metrics:    dict of scalar floats for logging
@@ -100,9 +124,9 @@ class MoshiLMLoss(nn.Module):
             ignore_index=self.cfg.pad_id,
         )
         metrics["text_loss"] = text_loss.item()
-        metrics["text_ppl"] = torch.exp(text_loss).item()
+        metrics["text_ppl"] = torch.exp(text_loss.detach()).item()
 
-        # ---- Audio loss ----
+        # ---- Audio loss (alpha-weighted per codebook) ----
         total_audio_loss = torch.tensor(0.0, device=text_loss.device)
         for stream_idx, (logits, targets) in enumerate(
             zip(audio_logits, audio_targets)
@@ -128,14 +152,12 @@ class MoshiLMLoss(nn.Module):
         mask: Optional[torch.Tensor],
         ignore_index: int = 0,
     ) -> torch.Tensor:
-        """Standard next-token cross-entropy with optional mask."""
+        """Standard next-token cross-entropy with optional padding mask."""
         B, T, V = logits.shape
-        # Shift: predict token t+1 from hidden state at t
         logits_s  = logits[:, :-1].reshape(-1, V)
         targets_s = targets[:, 1:].reshape(-1)
 
         if mask is not None:
-            # Replace masked (padding) targets with ignore_index
             valid_mask = ~mask[:, 1:].reshape(-1)
             targets_s = targets_s.masked_fill(~valid_mask, ignore_index)
 
@@ -149,29 +171,49 @@ class MoshiLMLoss(nn.Module):
         metrics: Dict[str, float],
     ) -> torch.Tensor:
         """
-        Cross-entropy over all n_q codebooks for a single audio stream.
+        Alpha-weighted cross-entropy over all n_q codebooks for one stream.
+
+        Paper formula (normalised):
+            audio_loss = [1 / Σ α_k] × Σ_k α_k × CE(logits_k, targets_k)
 
         Args:
             logits:  (B, T, n_q, vocab)
             targets: (B, T, n_q)
         """
         n_q = logits.shape[2]
-        total = torch.tensor(0.0, device=logits.device)
+        weighted_sum = torch.tensor(0.0, device=logits.device)
+
         for q in range(n_q):
-            q_logits  = logits[:, :-1, q]   # (B, T-1, vocab)
-            q_targets = targets[:, 1:, q]   # (B, T-1)
-            loss_q = F.cross_entropy(
+            alpha = self.alphas[q] if q < len(self.alphas) else 1.0
+            q_logits  = logits[:, :-1, q]    # (B, T-1, vocab)
+            q_targets = targets[:, 1:, q]    # (B, T-1)
+
+            # Identify padding frames and apply 50% weight reduction
+            is_pad = (q_targets == self.cfg.pad_id)
+            reduction_weights = torch.ones_like(q_targets, dtype=torch.float)
+            reduction_weights[is_pad] = self.cfg.padding_weight
+
+            # Per-token CE then manually apply sample weights
+            per_token_loss = F.cross_entropy(
                 q_logits.reshape(-1, q_logits.shape[-1]),
                 q_targets.reshape(-1),
-                ignore_index=self.cfg.pad_id,
+                ignore_index=-1,   # don't hard-ignore; we weight instead
+                reduction="none",
             )
-            weight = self.cb_weights[q]
-            total = total + loss_q * weight
-            metrics[f"stream_{stream_idx}_cb{q}_loss"] = loss_q.item()
-            # Per-codebook accuracy (argmax)
+            weighted_loss = (per_token_loss * reduction_weights.reshape(-1)).mean()
+
+            weighted_sum = weighted_sum + alpha * weighted_loss
+            metrics[f"stream_{stream_idx}_cb{q}_loss"] = weighted_loss.item()
+
+            # Per-codebook top-1 accuracy (non-padding tokens only)
             with torch.no_grad():
                 pred = q_logits.argmax(-1)
-                valid = q_targets.reshape(-1) != self.cfg.pad_id
-                acc = (pred.reshape(-1)[valid] == q_targets.reshape(-1)[valid]).float()
-                metrics[f"stream_{stream_idx}_cb{q}_acc"] = acc.mean().item() if valid.any() else 0.0
-        return total / n_q
+                valid = ~is_pad
+                if valid.any():
+                    acc = (pred[valid] == q_targets[valid]).float().mean().item()
+                else:
+                    acc = 0.0
+                metrics[f"stream_{stream_idx}_cb{q}_acc"] = acc
+
+        # Normalise by Σ α_k so total audio loss ≈ CE scale
+        return weighted_sum / self.alpha_sum

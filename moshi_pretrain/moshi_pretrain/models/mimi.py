@@ -37,36 +37,42 @@ class MimiConfig:
     channels: int = 1
 
     # Encoder / Decoder
+    # Paper §3.1: striding factors (4, 5, 6, 8) then a final stride-2 conv.
+    # Total stride = 4×5×6×8×2 = 1920 samples @ 24 kHz = 80 ms → 12.5 Hz.
     encoder_dim: int = 512
-    encoder_ratios: Tuple[int, ...] = (8, 5, 4, 2)   # total stride = 320 → 75 Hz
-    # With an additional 2× temporal downsampling in the encoder transformer
-    # we get 12.5 Hz frames (80 ms per frame).
-    decoder_ratios: Tuple[int, ...] = (2, 4, 5, 8)
+    encoder_ratios: Tuple[int, ...] = (4, 5, 6, 8)
+    decoder_ratios: Tuple[int, ...] = (8, 6, 5, 4)
     residual_kernel_size: int = 3
     last_kernel_size: int = 7
     n_residual_layers: int = 1
-    lstm_layers: int = 0  # Mimi uses transformer, not LSTM
 
     # Transformer inside encoder / decoder
+    # Paper: 8 Transformer layers, 8 heads, finite context window of 250 tokens
     encoder_transformer_dim: int = 512
     encoder_transformer_layers: int = 8
     encoder_transformer_heads: int = 8
+    encoder_transformer_context: int = 250   # tokens (~20 s at 12.5 Hz)
     decoder_transformer_dim: int = 512
     decoder_transformer_layers: int = 8
     decoder_transformer_heads: int = 8
 
-    # Temporal downsampling (encoder-side) to reach 12.5 Hz from 75 Hz
-    # A stride-6 convolution after the encoder transformer.
-    temporal_stride: int = 6
+    # Final stride-2 conv after encoder transformer: 25 Hz → 12.5 Hz
+    temporal_stride: int = 2
 
     # Quantizer
+    # Paper: "split RVQ" – codebook 0 is a single semantic VQ (WavLM-distilled),
+    # codebooks 1-7 are standard acoustic RVQ levels.
+    # Up to 32 levels trained with RVQ dropout; Moshi uses 8.
     n_codebooks: int = 8
+    n_codebooks_total: int = 32   # max trained with RVQ dropout
     codebook_size: int = 2048
     codebook_dim: int = 256
 
-    # WavLM distillation
+    # WavLM distillation (paper §3.1):
+    # Loss = cosine similarity between first VQ output and WavLM-Large layer-6 features.
+    # WavLM runs at 16 kHz, 50 Hz; average-pooled (stride 4, kernel 8) to 12.5 Hz.
     wavlm_dim: int = 1024        # WavLM-Large hidden dim
-    wavlm_layer: int = 6         # which WavLM layer to distil (0-indexed)
+    wavlm_layer: int = 6
 
     # Training
     dropout: float = 0.0

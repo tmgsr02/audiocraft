@@ -3,19 +3,20 @@
 # Trains the Temporal Transformer as a standard autoregressive text LM.
 # Based on arXiv:2410.00037 §3 and Helium paper.
 #
-# Compute: 128 H100 GPUs, ~2T tokens.
-# This config targets a smaller scale (single-node, 8 GPUs) for development.
+# Paper: ~2T tokens, 128 H100 GPUs.
+# Global batch = 2048 sequences × 2048 tokens ≈ 4.2M tokens/step.
+# This config targets a single-node 8-GPU development run by default.
 
 model:
-  # Temporal Transformer (7B config)
+  # Temporal Transformer (7B config – paper §3.2)
   dim: 4096
   n_layers: 32
   n_heads: 32
-  n_kv_heads: 8              # Grouped-query attention
+  n_kv_heads: 8              # GQA: 32 query / 8 KV heads
   ffn_hidden_scale: 2.667    # ≈ 8/3 for SwiGLU
-  text_vocab_size: 32000     # SentencePiece vocab
+  text_vocab_size: 32000     # SentencePiece vocab (paper §3)
   max_seq_len: 2048
-  rope_theta: 500000.0
+  rope_theta: 500000.0       # RoPE θ=500k (paper §3.2)
   dropout: 0.0
   mode: "text_only"
 
@@ -35,12 +36,14 @@ data:
 
 training:
   stage: 1
-  total_steps: 1_000_000
-  warmup_steps: 2_000
-  batch_size: 32             # per-GPU
+  # Paper: ~500k steps, global batch ≈ 4.2M tokens (2048 seqs × 2048 tokens)
+  # For 8-GPU single node: per_gpu_batch=256, grad_accum=1 → 2048 seqs/step
+  total_steps: 500_000
+  warmup_steps: 1_000
+  batch_size: 256            # per-GPU sequences (8 GPUs × 256 = 2048 global)
   gradient_accumulation_steps: 1
-  learning_rate: 3.0e-4
-  min_learning_rate: 3.0e-5
+  learning_rate: 3.0e-4      # Standard text LM LR (paper §B)
+  min_learning_rate: 3.0e-5  # Cosine decay to 10% of peak
   weight_decay: 0.1
   beta1: 0.9
   beta2: 0.95
@@ -56,5 +59,5 @@ loss:
 logging:
   log_every: 10
   eval_every: 1_000
-  save_every: 5_000
+  save_every: 10_000
   keep_last_n: 3

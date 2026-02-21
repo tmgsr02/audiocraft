@@ -37,12 +37,18 @@ data:
 
 training:
   stage: 3
-  total_steps: 500_000
-  warmup_steps: 1_000
+  # Paper: ~100k steps, initialised from Stage 2 checkpoint (§3.2)
+  # Much shorter than Stage 2 – only the user stream Depth TF is new
+  total_steps: 100_000
+  warmup_steps: 500
   batch_size: 8              # Per-GPU (2 audio streams doubles memory)
   gradient_accumulation_steps: 4
-  learning_rate: 5.0e-5      # Lower LR for final stage
-  min_learning_rate: 5.0e-6
+  # Same LR split as Stage 2: temporal stays frozen / slow, depth is faster
+  temporal_learning_rate: 3.0e-5
+  depth_learning_rate: 2.0e-4
+  # Kept for compatibility with single-optimizer trainers
+  learning_rate: 3.0e-5
+  min_learning_rate: 3.0e-6
   weight_decay: 0.1
   beta1: 0.9
   beta2: 0.95
