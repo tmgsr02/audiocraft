@@ -1,0 +1,60 @@
+# Stage 1 Pre-training: Text-only Language Model (Helium)
+# =========================================================
+# Trains the Temporal Transformer as a standard autoregressive text LM.
+# Based on arXiv:2410.00037 §3 and Helium paper.
+#
+# Compute: 128 H100 GPUs, ~2T tokens.
+# This config targets a smaller scale (single-node, 8 GPUs) for development.
+
+model:
+  # Temporal Transformer (7B config)
+  dim: 4096
+  n_layers: 32
+  n_heads: 32
+  n_kv_heads: 8              # Grouped-query attention
+  ffn_hidden_scale: 2.667    # ≈ 8/3 for SwiGLU
+  text_vocab_size: 32000     # SentencePiece vocab
+  max_seq_len: 2048
+  rope_theta: 500000.0
+  dropout: 0.0
+  mode: "text_only"
+
+  # Small config for quick iteration (uncomment to use)
+  # dim: 512
+  # n_layers: 8
+  # n_heads: 8
+  # n_kv_heads: 4
+  # max_seq_len: 1024
+
+data:
+  format: "bin"              # Pre-tokenised binary shards (fastest)
+  seq_len: 2048
+  token_dtype: "uint16"
+  streaming: true
+  vocab_size: 32000
+
+training:
+  stage: 1
+  total_steps: 1_000_000
+  warmup_steps: 2_000
+  batch_size: 32             # per-GPU
+  gradient_accumulation_steps: 1
+  learning_rate: 3.0e-4
+  min_learning_rate: 3.0e-5
+  weight_decay: 0.1
+  beta1: 0.9
+  beta2: 0.95
+  grad_clip: 1.0
+  use_amp: true
+  amp_dtype: "bfloat16"
+
+loss:
+  text_loss_weight: 1.0
+  audio_loss_weight: 0.0     # Text-only stage
+  n_audio_streams: 0
+
+logging:
+  log_every: 10
+  eval_every: 1_000
+  save_every: 5_000
+  keep_last_n: 3

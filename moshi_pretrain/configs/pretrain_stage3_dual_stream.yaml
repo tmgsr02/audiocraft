@@ -1,0 +1,63 @@
+# Stage 3 Pre-training: Dual-Stream Full Moshi
+# =============================================
+# Full Moshi pre-training with two simultaneous audio streams.
+# Initialised from Stage 2. Adds stream 1 (user voice) Depth Transformer.
+#
+# Token streams per frame (80 ms):
+#   text:     1 token  (inner monologue, delay 0)
+#   stream 0: 8 tokens (Moshi's voice, delays 1…8)
+#   stream 1: 8 tokens (user's voice,  delays 1…8)
+# → 17 tokens predicted per frame
+
+model:
+  # Temporal Transformer (same as Stage 1 & 2)
+  dim: 4096
+  n_layers: 32
+  n_heads: 32
+  n_kv_heads: 8
+  text_vocab_size: 32000
+  audio_vocab_size: 2048
+  n_codebooks: 8
+  n_audio_streams: 2
+  max_seq_len: 125
+  mode: "dual_stream"
+  audio_delay: 1             # frames: text leads, audio follows
+
+  # Depth Transformer (one per stream, shared architecture)
+  depth_dim: 1024
+  depth_layers: 6
+  depth_heads: 16
+
+data:
+  segment_duration: 10.0
+  frame_rate: 12.5
+  n_codebooks: 8
+  audio_vocab_size: 2048
+  # Manifest must contain both audio_0 and audio_1 paths per entry.
+
+training:
+  stage: 3
+  total_steps: 500_000
+  warmup_steps: 1_000
+  batch_size: 8              # Per-GPU (2 audio streams doubles memory)
+  gradient_accumulation_steps: 4
+  learning_rate: 5.0e-5      # Lower LR for final stage
+  min_learning_rate: 5.0e-6
+  weight_decay: 0.1
+  beta1: 0.9
+  beta2: 0.95
+  grad_clip: 1.0
+  use_amp: true
+  amp_dtype: "bfloat16"
+
+loss:
+  text_loss_weight: 1.0
+  audio_loss_weight: 1.0
+  n_codebooks: 8
+  n_audio_streams: 2
+
+logging:
+  log_every: 10
+  eval_every: 1_000
+  save_every: 5_000
+  keep_last_n: 3

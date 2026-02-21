@@ -1,0 +1,60 @@
+# Stage 2 Pre-training: Single-Stream Audio-Text
+# ================================================
+# Initialises from Stage 1 (Helium) and adds Moshi's audio stream.
+# The model learns to jointly predict text inner-monologue and audio tokens.
+#
+# Key addition over Stage 1:
+#   - Depth Transformer (87M) for within-frame codebook ordering
+#   - Single audio stream (Moshi's speech)
+#   - Audio cross-entropy loss alongside text loss
+
+model:
+  # Temporal Transformer (same architecture as Stage 1)
+  dim: 4096
+  n_layers: 32
+  n_heads: 32
+  n_kv_heads: 8
+  text_vocab_size: 32000
+  audio_vocab_size: 2048
+  n_codebooks: 8
+  n_audio_streams: 1
+  max_seq_len: 125            # 10s × 12.5 Hz = 125 frames
+  mode: "single_stream"
+
+  # Depth Transformer (~87M params)
+  depth_dim: 1024
+  depth_layers: 6
+  depth_heads: 16
+
+data:
+  segment_duration: 10.0     # seconds
+  frame_rate: 12.5           # Mimi frame rate (Hz)
+  n_codebooks: 8
+  audio_vocab_size: 2048
+
+training:
+  stage: 2
+  total_steps: 500_000
+  warmup_steps: 1_000
+  batch_size: 16             # per-GPU (audio is bigger than text)
+  gradient_accumulation_steps: 2
+  learning_rate: 1.0e-4      # Lower LR for fine-tuning
+  min_learning_rate: 1.0e-5
+  weight_decay: 0.1
+  beta1: 0.9
+  beta2: 0.95
+  grad_clip: 1.0
+  use_amp: true
+  amp_dtype: "bfloat16"
+
+loss:
+  text_loss_weight: 1.0
+  audio_loss_weight: 1.0
+  n_codebooks: 8
+  n_audio_streams: 1
+
+logging:
+  log_every: 10
+  eval_every: 1_000
+  save_every: 5_000
+  keep_last_n: 3

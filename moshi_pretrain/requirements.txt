@@ -1,0 +1,17 @@
+# Core requirements
+torch>=2.1.0
+torchaudio>=2.1.0
+numpy>=1.24.0
+
+# Optional: WavLM distillation (for Mimi codec training)
+transformers>=4.35.0
+
+# Optional: text tokenization
+sentencepiece>=0.1.99
+
+# Optional: YAML config loading
+pyyaml>=6.0
+
+# Development
+pytest>=7.0
+pytest-cov

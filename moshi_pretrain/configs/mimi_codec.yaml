@@ -1,0 +1,70 @@
+# Mimi Audio Codec Configuration
+# ================================
+# Reproduces the Mimi codec from arXiv:2410.00037 §3.1
+#
+# Key specs:
+#   Input : 24 kHz mono audio
+#   Output: 12.5 Hz frame rate, 8 RVQ codebooks × cardinality 2048
+#   Bandwidth: ~1.1 kbps at 8 codebooks
+
+model:
+  sample_rate: 24000
+  channels: 1
+
+  # SEANet encoder
+  encoder_dim: 512
+  encoder_ratios: [8, 5, 4, 2]          # total stride = 320 → 75 Hz
+  decoder_ratios: [2, 4, 5, 8]
+  residual_kernel_size: 3
+  last_kernel_size: 7
+  n_residual_layers: 1
+
+  # Transformer (inside encoder and decoder)
+  encoder_transformer_dim: 512
+  encoder_transformer_layers: 8
+  encoder_transformer_heads: 8
+  decoder_transformer_dim: 512
+  decoder_transformer_layers: 8
+  decoder_transformer_heads: 8
+
+  # Temporal downsampling: 75 Hz → 12.5 Hz (stride 6)
+  temporal_stride: 6
+
+  # RVQ quantizer
+  n_codebooks: 8
+  codebook_size: 2048
+  codebook_dim: 256
+
+  # WavLM distillation target dim
+  wavlm_dim: 1024
+
+  dropout: 0.0
+
+training:
+  total_steps: 1_000_000
+  warmup_steps: 5_000
+  batch_size: 16
+  segment_duration: 1.0              # seconds per training clip
+  learning_rate: 3.0e-4
+  disc_learning_rate: 3.0e-4
+  weight_decay: 0.0
+  grad_clip: 10.0
+  use_amp: true
+  amp_dtype: "bfloat16"
+
+loss:
+  lambda_recon_time: 1.0
+  lambda_recon_mel: 1.0
+  lambda_adv_gen: 1.0
+  lambda_feat_match: 10.0
+  lambda_commit: 1.0
+  lambda_wavlm: 1.0
+  wavlm_model_name: "microsoft/wavlm-large"
+  wavlm_layer: 6
+  mel_scales: [64, 128, 256, 512, 1024, 2048]
+  mel_n_mels: 80
+
+logging:
+  log_every: 50
+  save_every: 10_000
+  keep_last_n: 3
